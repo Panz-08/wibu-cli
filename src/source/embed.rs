@@ -1,11 +1,20 @@
-use std::{process::Command, time::Duration};
+use std::{
+    process::Command,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
+use aes::Aes256;
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
+use ctr::cipher::{KeyIvInit, StreamCipher};
 use html_escape::decode_html_entities;
+use md5::{Digest, Md5};
 use reqwest::{header, Client, Url};
 use serde_json::Value;
 
@@ -94,6 +103,10 @@ async fn resolve_inner(
         return Some(start.to_string());
     }
 
+    if let Some(url) = resolve_known_player(client, start, referer).await {
+        return Some(url);
+    }
+
     let body = fetch_text(client, start, referer).await?;
 
     if let Some(url) = resolve_encrypted_player(client, &body, start).await {
@@ -124,6 +137,259 @@ async fn resolve_inner(
     ytdlp_url(start)
 }
 
+/// Player baru yang formatnya tidak bisa dibaca oleh parser HTML umum.
+async fn resolve_known_player(client: &Client, start: &str, referer: &str) -> Option<String> {
+    let host = Url::parse(start)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_lowercase))?;
+
+    if host == "playmogo.com" || host.ends_with(".playmogo.com") {
+        return resolve_playmogo(client, start, referer).await;
+    }
+
+    if host == "bysevepoin.com"
+        || host.ends_with(".bysevepoin.com")
+        || host == "filemoon.to"
+        || host.ends_with(".filemoon.to")
+    {
+        return resolve_bysevepoin(client, start, referer).await;
+    }
+
+    if host == "abyssplayer.com"
+        || host.ends_with(".abyssplayer.com")
+        || host == "abyss.to"
+        || host.ends_with(".abyss.to")
+    {
+        return resolve_abyss(client, start, referer).await;
+    }
+
+    None
+}
+
+/// Abyss/Hydrax menyimpan daftar sumber di variabel `datas` (base64 JSON).
+/// Kolom `media` masih terenkripsi AES-CTR dengan kunci MD5 dari
+/// `user_id:slug:md5_id`; 16 byte pertama kunci dipakai sebagai counter.
+async fn resolve_abyss(client: &Client, start: &str, referer: &str) -> Option<String> {
+    let body = fetch_text(client, start, referer).await?;
+    let datas = regex!(r#"(?s)const\s+datas\s*=\s*["']([^"']+)["']"#)
+        .captures(&body)
+        .map(|cap| cap[1].to_string())?;
+
+    let decoded = STANDARD.decode(datas.trim()).ok().or_else(|| {
+        URL_SAFE_NO_PAD
+            .decode(datas.trim().trim_end_matches('='))
+            .ok()
+    })?;
+
+    // JSON luar berisi byte mentah di kolom `media`, jadi parse sebagai
+    // Latin-1 supaya setiap byte tetap bisa dipulihkan.
+    let text: String = decoded.iter().map(|&byte| byte as char).collect();
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let url = abyss_media_url(&value)?;
+
+    Some(url)
+}
+
+fn abyss_media_url(value: &Value) -> Option<String> {
+    let user_id = value.get("user_id")?.as_u64()?;
+    let md5_id = value.get("md5_id")?.as_u64()?;
+    let slug = value.get("slug")?.as_str()?;
+    let media = value.get("media")?.as_str()?;
+    let media: Vec<u8> = media.chars().map(|ch| ch as u32 as u8).collect();
+
+    let seed = format!("{user_id}:{slug}:{md5_id}");
+    let plaintext = decrypt_abyss_media(&seed, &media)?;
+    let value: Value = serde_json::from_slice(&plaintext).ok()?;
+    let sources = value.get("mp4")?.get("sources")?.as_array()?;
+
+    let mut best: Option<(u64, String)> = None;
+    for source in sources {
+        let res_id = source.get("res_id").and_then(Value::as_u64).unwrap_or(0);
+        let (Some(base), Some(path)) = (
+            source.get("url").and_then(Value::as_str),
+            source.get("path").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let url = format!("{}/{path}", base.trim_end_matches('/'));
+        if best.as_ref().map_or(true, |(best_id, _)| res_id > *best_id) {
+            best = Some((res_id, url));
+        }
+    }
+
+    best.map(|(_, url)| url)
+}
+
+fn decrypt_abyss_media(seed: &str, media: &[u8]) -> Option<Vec<u8>> {
+    let digest = Md5::digest(seed.as_bytes());
+    let key = format!("{digest:x}").into_bytes();
+
+    if key.len() != 32 || media.is_empty() {
+        return None;
+    }
+
+    let mut buffer = media.to_vec();
+    let mut cipher = ctr::Ctr128BE::<Aes256>::new_from_slices(&key, &key[..16]).ok()?;
+    cipher.apply_keystream(&mut buffer);
+
+    Some(buffer)
+}
+
+/// Bysevepoin menyimpan sumber video di `/api/videos/<code>` dalam payload
+/// AES-256-GCM. Kunci dirakit dari dua potong `key_parts` yang dipilih lewat
+/// `version` (n dan 31-n), lalu di-decode sebagai base64url.
+async fn resolve_bysevepoin(client: &Client, start: &str, referer: &str) -> Option<String> {
+    let base = Url::parse(start).ok()?.origin().ascii_serialization();
+    let code = regex!(r#"/(?:e|d|embed)/([A-Za-z0-9]+)"#)
+        .captures(start)
+        .map(|cap| cap[1].to_string())
+        .or_else(|| {
+            Url::parse(start)
+                .ok()?
+                .path_segments()?
+                .find(|segment| *segment != "e" && *segment != "d" && *segment != "embed")
+                .map(ToOwned::to_owned)
+        })?;
+
+    let api = format!("{base}/api/videos/{code}");
+    let body = fetch_text(client, &api, referer).await?;
+    let value: Value = serde_json::from_str(&body).ok()?;
+
+    if let Some(url) = value
+        .get("playback")
+        .and_then(decrypt_byse_playback)
+        .or_else(|| first_source_url(&value))
+    {
+        return Some(url);
+    }
+
+    None
+}
+
+fn decrypt_byse_playback(playback: &Value) -> Option<String> {
+    let key = byse_key(playback)?;
+    let iv = base64url_decode(playback.get("iv")?.as_str()?)?;
+    let payload = base64url_decode(playback.get("payload")?.as_str()?)?;
+
+    if iv.len() != 12 {
+        return None;
+    }
+
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    let plaintext = cipher
+        .decrypt(Nonce::from_slice(&iv), payload.as_ref())
+        .ok()?;
+    let value: Value = serde_json::from_slice(&plaintext).ok()?;
+
+    first_source_url(&value)
+}
+
+fn first_source_url(value: &Value) -> Option<String> {
+    for source in value.get("sources")?.as_array()? {
+        let Some(url) = source.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        if url.starts_with("http") {
+            return Some(url.to_string());
+        }
+    }
+
+    None
+}
+
+fn byse_key(playback: &Value) -> Option<Vec<u8>> {
+    let parts = playback.get("key_parts")?.as_array()?;
+    if parts.is_empty() {
+        return None;
+    }
+
+    let version = playback.get("version").and_then(|value| match value {
+        Value::String(text) => text.trim().parse::<usize>().ok(),
+        Value::Number(number) => number.as_u64().map(|number| number as usize),
+        _ => None,
+    });
+
+    let indices: Vec<usize> = match version {
+        Some(version) if (1..=20).contains(&version) => vec![version, 31 - version],
+        _ => (1..=parts.len()).collect(),
+    };
+
+    let mut key = Vec::new();
+    for index in indices {
+        let part = parts.get(index.checked_sub(1)?)?.as_str()?;
+        key.extend(base64url_decode(part)?);
+    }
+
+    (key.len() == 32).then_some(key)
+}
+
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD
+        .decode(input.trim().trim_end_matches('='))
+        .ok()
+}
+
+/// Playmogo memakai pola DSPlayer: halaman embed menyimpan tautan
+/// `/pass_md5/...`, lalu server mengembalikan base URL yang harus ditambah
+/// token acak dan parameter `token`/`expiry`.
+async fn resolve_playmogo(_client: &Client, start: &str, referer: &str) -> Option<String> {
+    // Cloudflare di Playmogo menolak fingerprint HTTP/2 reqwest untuk
+    // sebagian jaringan. HTTP/1.1 lebih stabil dan tetap didukung server.
+    let client = Client::builder()
+        .user_agent(USER_AGENT)
+        .http1_only()
+        .timeout(Duration::from_secs(25))
+        .build()
+        .ok()?;
+    let body = fetch_text(&client, start, referer).await?;
+    let pass_path = regex!(r#"(?s)(/pass_md5/[^"'\s<>\\]+)"#)
+        .captures(&body)
+        .map(|cap| unescape_js_url(&cap[1]))?;
+
+    let pass_url = absolutize(start, &pass_path);
+    let token = pass_url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|token| !token.is_empty())?;
+
+    let base = fetch_text(&client, &pass_url, start).await?;
+    let base = base.trim();
+
+    if !base.starts_with("http") {
+        return None;
+    }
+
+    let expiry = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+
+    Some(format!(
+        "{base}{}?token={token}&expiry={expiry}",
+        random_alnum(10)
+    ))
+}
+
+fn random_alnum(len: usize) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+    let mut state = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0x9e37_79b9_7f4a_7c15)
+        | 1;
+
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            CHARS[(state % CHARS.len() as u64) as usize] as char
+        })
+        .collect()
+}
+
 async fn fetch_text(client: &Client, url: &str, referer: &str) -> Option<String> {
     // vkspeed menolak semua Referer asing ("embed restricted for this domain"),
     // tetapi tetap melayani halaman player kalau Referer tidak dikirim.
@@ -133,6 +399,10 @@ async fn fetch_text(client: &Client, url: &str, referer: &str) -> Option<String>
         let mut request = client
             .get(url)
             .header(header::USER_AGENT, USER_AGENT)
+            .header(
+                header::ACCEPT,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
             .header(header::ACCEPT_LANGUAGE, "id-ID,id;q=0.9,en;q=0.8,en;q=0.7");
 
         if !referer.is_empty() && !skip_referer {
@@ -158,7 +428,46 @@ async fn fetch_text(client: &Client, url: &str, referer: &str) -> Option<String>
         }
     }
 
-    None
+    // Sebagian host memasang Cloudflare challenge yang menolak fingerprint
+    // TLS reqwest, tetapi masih melayani curl biasa. Ini fallback terakhir,
+    // bukan jalur utama, jadi tetap aman kalau curl tidak terpasang.
+    fetch_text_curl(url, referer).await
+}
+
+async fn fetch_text_curl(url: &str, referer: &str) -> Option<String> {
+    let url = url.to_string();
+    let referer = referer.to_string();
+
+    tokio::task::spawn_blocking(move || {
+        let mut command = Command::new("curl");
+        command.args([
+            "-fsSL",
+            "--compressed",
+            "--max-time",
+            "25",
+            "-A",
+            USER_AGENT,
+        ]);
+
+        if !referer.is_empty() && !host_blocks_referer(&url) {
+            command.arg("-e").arg(&referer);
+        }
+
+        let output = command.arg(&url).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+
+        let body = String::from_utf8_lossy(&output.stdout).into_owned();
+        if body.trim().is_empty() {
+            None
+        } else {
+            Some(body)
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Player seperti putarin.biz mengirim `window.__PX={n,d}`. Kunci diambil dari
@@ -528,6 +837,51 @@ mod tests {
         assert!(host_blocks_referer("https://cdn.vkspeed.com/e/abc"));
         assert!(host_blocks_referer("https://phbg00.vkcdn5.com/abc/v.mp4"));
         assert!(!host_blocks_referer("https://morencius.com/embed/abc"));
+    }
+
+    #[test]
+    fn decrypts_abyss_media_payload() {
+        // AES-CTR dengan kunci MD5("1:demo-slug:2") dan counter 16 byte awal
+        // dari kunci yang sama.
+        let ciphertext = "5b32b5e53ff7008db8ebf7bdce372b4346760fe46090323fc8c89475e6b1bf97c5987a43ecee9ec5dae693105e007edb4a902893d6f897ef1c72ca5b5e77e7ed91ed154b6470f331e0f223b060f012bd21fe46dee402a7d16e07b430";
+        let media = hex_decode(ciphertext).expect("ciphertext");
+        let plaintext = decrypt_abyss_media("1:demo-slug:2", &media).expect("plaintext");
+        let value: Value = serde_json::from_slice(&plaintext).expect("json");
+
+        assert_eq!(value["mp4"]["sources"][0]["path"].as_str(), Some("a/b/c"));
+
+        let media_latin1: String = media.iter().map(|&byte| byte as char).collect();
+        assert_eq!(
+            abyss_media_url(&serde_json::json!({
+                "user_id": 1,
+                "slug": "demo-slug",
+                "md5_id": 2,
+                "media": media_latin1,
+            }))
+            .as_deref(),
+            Some("https://cdn.example/a/b/c")
+        );
+    }
+
+    #[test]
+    fn decrypts_bysevepoin_playback_payload() {
+        // Kunci 32 byte dibagi ke key_parts ke-11 dan ke-20, sesuai versi 11.
+        let mut parts = vec![URL_SAFE_NO_PAD.encode([0u8; 32]); 30];
+        parts[10] = "AAECAwQFBgcICQoLDA0ODw".to_string();
+        parts[19] = "EBESExQVFhcYGRobHB0eHw".to_string();
+
+        let playback = serde_json::json!({
+            "version": "11",
+            "key_parts": parts,
+            "iv": "AAECAwQFBgcICQoL",
+            "payload": "PCCldLCXoX7-Y62r6pJaHPa3612EAn1GGEWdpzFJIt5gcsuQjfsyukWUR934pQQYzCwS4Xjsg_hX415pa9nawZNYqFS2qUcMbDjPQIzgY8dV67oWExF9Bc6Ipu4FrcQrkXHNDC8DKBHncvUAYo4z"
+        });
+
+        assert_eq!(byse_key(&playback).as_deref().map(<[u8]>::len), Some(32));
+        assert_eq!(
+            decrypt_byse_playback(&playback).as_deref(),
+            Some("https://cdn.example.com/master.m3u8")
+        );
     }
 
     #[test]

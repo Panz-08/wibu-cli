@@ -18,7 +18,6 @@ use crate::{
 
 const DEFAULT_BASE: &str = "https://layarkaca21.health";
 const JAPAN_COUNTRY_FALLBACK: u64 = 1096;
-const JAPAN_SERIES_CATEGORY: &str = "3535";
 const PER_PAGE: u32 = 24;
 
 /// Film Jepang dan series/drama Jepang dari LK21.
@@ -200,13 +199,10 @@ impl Lk21 {
 
         {
             let mut pairs = url.query_pairs_mut();
-            if kind == RestKind::Series {
-                // Kategori `drama-jepang` berisi live-action Jepang. Filter
-                // `muvicountry=1096` saja masih mencampur anime.
-                pairs.append_pair("categories", JAPAN_SERIES_CATEGORY);
-            } else {
-                pairs.append_pair("muvicountry", &country.to_string());
-            }
+            // Kategori `drama-jepang` tidak konsisten: judul baru sering hanya
+            // masuk `category-drama` + `muvicountry-japan`. Filter negara lalu
+            // buang entri anime lewat `class_list` lebih tahan lama.
+            pairs.append_pair("muvicountry", &country.to_string());
             pairs.append_pair("per_page", &PER_PAGE.to_string());
             pairs.append_pair("page", &page.to_string());
             pairs.append_pair("_embed", "wp:featuredmedia");
@@ -285,6 +281,17 @@ impl Lk21 {
             next: next_page_url(url, &headers),
         })
     }
+
+    async fn watch_streams(&self, html: &str, page_url: &str) -> anyhow::Result<Vec<Stream>> {
+        let Some(episode_id) = parse_watch_episode_id(html) else {
+            return Ok(vec![]);
+        };
+
+        let url = format!("{}/api/watch/episodes/{episode_id}", self.base);
+        let (value, _) = self.get_json(&url).await?;
+
+        Ok(parse_watch_streams(&value, page_url))
+    }
 }
 
 impl Default for Lk21 {
@@ -310,6 +317,17 @@ impl Source for Lk21 {
 
     async fn streams(&self, episode: &Episode) -> anyhow::Result<Vec<Stream>> {
         let html = self.get_html(&episode.id).await?;
+
+        // LK21 versi baru memindahkan daftar player ke REST API
+        // `/api/watch/episodes/<id>`. ID episode sudah ditulis di halaman
+        // detail sebagai <link rel="preload">, jadi tidak perlu memuat
+        // seluruh katalog.
+        if let Ok(streams) = self.watch_streams(&html, &episode.id).await {
+            if !streams.is_empty() {
+                return Ok(streams);
+            }
+        }
+
         let mut streams = vec![];
         let mut seen = HashSet::new();
 
@@ -479,6 +497,12 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
         .captures(html)
         .map(|cap| clean_text(&cap[1]))
         .filter(|value| !value.is_empty())
+        .or_else(|| {
+            regex!(r#"(?s)<h1[^>]*>(.*?)</h1>"#)
+                .captures(html)
+                .map(|cap| clean_text(&cap[1]))
+                .filter(|value| !value.is_empty())
+        })
         .or_else(|| page_title.clone().map(|value| clean_lk21_title(&value)))
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| movie.title.clone());
@@ -631,6 +655,94 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
     (episodes, meta)
 }
 
+fn parse_watch_episode_id(html: &str) -> Option<u64> {
+    regex!(r#"/api/watch/episodes/(\d+)"#)
+        .captures(html)
+        .and_then(|cap| cap[1].parse().ok())
+}
+
+fn parse_watch_streams(value: &Value, page_url: &str) -> Vec<Stream> {
+    let mut streams = vec![];
+    let mut seen = HashSet::new();
+
+    let mut push = |url: &str, label: Option<&str>, streams: &mut Vec<Stream>| {
+        let url = absolute_url(page_url, url);
+        if !url.starts_with("http") || !seen.insert(url.clone()) {
+            return;
+        }
+
+        streams.push(Stream {
+            title: label
+                .map(clean_text)
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| host_label(&url)),
+            url: Some(url),
+            referer: Some(page_url.to_string()),
+            mirror: None,
+        });
+    };
+
+    if let Some(url) = value.get("primary_player_url").and_then(Value::as_str) {
+        push(url, Some("Player utama"), &mut streams);
+    }
+
+    if let Some(servers) = value.get("servers").and_then(Value::as_array) {
+        for server in servers {
+            let Some(url) = server.get("url").and_then(Value::as_str) else {
+                continue;
+            };
+            let label = server.get("label").and_then(Value::as_str);
+            push(url, label, &mut streams);
+        }
+    }
+
+    // Beberapa player baru memakai JavaScript berat atau domain parkir.
+    // Urutkan host yang sudah didukung resolver lebih dulu supaya server
+    // pertama yang dicoba biasanya langsung berhasil.
+    streams.sort_by_key(|stream| {
+        stream
+            .url
+            .as_deref()
+            .map(player_priority)
+            .unwrap_or(u8::MAX)
+    });
+
+    streams
+}
+
+fn player_priority(url: &str) -> u8 {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_lowercase))
+        .unwrap_or_default();
+
+    if host.ends_with("morencius.com") || host.ends_with("blogger.com") {
+        0
+    } else if host.ends_with("bysevepoin.com") || host.ends_with("filemoon.to") {
+        1
+    } else if host.ends_with("vidhidevip.com")
+        || host.ends_with("emturbovid.com")
+        || host.ends_with("bestx.stream")
+        || host.ends_with("boosterx.stream")
+        || host.ends_with("boltx.stream")
+        || host.ends_with("newer.stream")
+        || host.ends_with("watchx.top")
+        || host.ends_with("vectorx.top")
+    {
+        7
+    } else if host.starts_with("vidhide") {
+        2
+    } else if host.ends_with("playmogo.com") {
+        3
+    } else if host.ends_with("abyssplayer.com") || host.ends_with("abyss.to") {
+        5
+    } else if host.ends_with("upbolt.to") {
+        6
+    } else {
+        4
+    }
+}
+
 fn parse_player_id(html: &str) -> Option<u64> {
     regex!(r#"(?s)id=["']muvipro_player_content_id["'][^>]*data-id=["'](\d+)["']"#)
         .captures(html)
@@ -733,6 +845,8 @@ fn clean_lk21_title(input: &str) -> String {
     }
 
     for suffix in [
+        " | LAYARKACA21",
+        " - LAYARKACA21",
         " LK21 Sub Indo",
         " Sub Indo HD",
         " Sub Indo",
