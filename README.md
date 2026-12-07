@@ -359,10 +359,11 @@ Proyek ini masih tahap awal dan masih saya kembangkan sambil dipakai. Tapi
 bukan cuma rancangan: binary-nya sudah jalan, instalasi dari GitHub sudah
 dicoba, dan alur cari judul sampai putar di MPV sudah dites langsung.
 
-Versi 1.3.0 memperbaiki katalog series Jepang agar hanya berisi live-action,
-menambahkan Samehadaku sebagai cadangan anime, dan membuat pemutaran mencoba
-server lain saat satu server gagal. Pengujian live terakhir dilakukan pada
-12 November 2026. Sumber film dan tokusatsu bisa mengubah struktur halaman,
+Versi 1.4.0 memperbaiki pemutaran film dan drama LK21: player sekarang
+diambil dari API `watch/episodes`, katalog Jepang memakai filter negara,
+dan resolver baru menangani `bysevepoin.com`/`filemoon.to`, `playmogo.com`,
+serta `abyssplayer.com`. Pengujian live terakhir dilakukan pada
+8 Desember 2026. Sumber film dan tokusatsu bisa mengubah struktur halaman,
 mengganti domain, atau memasang proteksi tambahan kapan saja. Kalau itu
 terjadi, parser dan resolver mungkin perlu disesuaikan.
 
@@ -377,10 +378,10 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-- 35 unit test lulus. Cakupannya: parser AnimeKu, Otakudesu, Samehadaku,
-  LK21 (termasuk filter anime), Tokusatsuindo, resolver embed (AES, packed
-  JavaScript, HLS, Google Drive, Blogger), dan pembersihan teks dari script
-  iklan.
+- 40 unit test lulus. Cakupannya: parser AnimeKu, Otakudesu, Samehadaku,
+  LK21 (termasuk filter anime), Tokusatsuindo, resolver embed (AES-GCM,
+  AES-CTR, packed JavaScript, HLS, Google Drive, Blogger), dan pembersihan
+  teks dari script iklan.
 - CI GitHub Actions menjalankan format, check, test, dan build setiap push ke
   `main`.
 
@@ -398,6 +399,11 @@ Pengujian live pada 12 November 2026:
   Server 1 `vectorx.top` gagal resolve, server 2 `emturbovid.com` tidak
   merespons, lalu server 3 `vidhidevip.com` menghasilkan HLS dan MPV headless
   decode 30 frame dengan status 0.
+- **Drama Jepang LK21 (API baru)**: *Welcome back, First love.* episode 1
+  menyediakan server `morencius.com`, `bysevepoin.com`, dan `Player utama`.
+  Resolver `morencius` dan `bysevepoin` menghasilkan HLS dan MPV headless
+  decode 1 frame dengan status 0. Film **Until We Meet Again (2026)** juga
+  berhasil diputar lewat `morencius`.
 - **Tokusatsuindo**: **Ultraman Tiga** episode 1-5 masing-masing punya 2 file
   Google Drive dan keduanya mengembalikan `video/mp4`; episode 1 dites dengan
   MPV headless decode 30 frame status 0. Server `API Source` (`stream.php`)
