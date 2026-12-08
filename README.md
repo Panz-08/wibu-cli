@@ -23,8 +23,11 @@ sekalian saya rapikan dan taruh di sini. Kalau ada yang ikut pakai, silakan.
 - Cari anime atau jelajahi kategori ongoing, selesai, dan film.
 - Cari film Jepang dan series/drama Jepang, atau jelajahi katalognya.
 - Cari Ultraman, Kamen Rider, Super Sentai, dan movie/special.
-- Pilih episode lewat daftar. Anime diurutkan dari episode terbaru; series
-  Jepang dan tokusatsu diurutkan dari episode 1.
+- Pilih episode lewat nomor (mis. `1`, `12`, `eps 5`) atau daftar. Anime
+  diurutkan dari episode terbaru; series Jepang dan tokusatsu diurutkan dari
+  episode 1.
+- Katalog "Film anime" menyaring series yang salah diberi label film oleh
+  sumber.
 - **Lanjutkan tontonan**: episode terakhir yang berhasil diputar tersimpan
   otomatis, lengkap dengan sumber dan waktunya. Bisa dilanjutkan tanpa mencari
   ulang. Riwayat bisa dihapus dari menu yang sama.
@@ -359,13 +362,14 @@ Proyek ini masih tahap awal dan masih saya kembangkan sambil dipakai. Tapi
 bukan cuma rancangan: binary-nya sudah jalan, instalasi dari GitHub sudah
 dicoba, dan alur cari judul sampai putar di MPV sudah dites langsung.
 
-Versi 1.4.0 memperbaiki pemutaran film dan drama LK21: player sekarang
-diambil dari API `watch/episodes`, katalog Jepang memakai filter negara,
-dan resolver baru menangani `bysevepoin.com`/`filemoon.to`, `playmogo.com`,
-serta `abyssplayer.com`. Pengujian live terakhir dilakukan pada
-8 Desember 2026. Sumber film dan tokusatsu bisa mengubah struktur halaman,
-mengganti domain, atau memasang proteksi tambahan kapan saja. Kalau itu
-terjadi, parser dan resolver mungkin perlu disesuaikan.
+Versi 1.4.1 memperbaiki pemilihan episode yang bisa tertukar: nomor episode
+sekarang dibaca persis, jadi mengetik `1` tidak lagi memilih episode 10 atau
+19. Katalog "Film anime" juga menyaring series yang salah diberi label film,
+termasuk series yang hanya menampilkan satu episode di halaman detail.
+Pengujian live terakhir dilakukan pada 8 Desember 2026. Sumber film dan
+tokusatsu bisa mengubah struktur halaman, mengganti domain, atau memasang
+proteksi tambahan kapan saja. Kalau itu terjadi, parser dan resolver mungkin
+perlu disesuaikan.
 
 ## Pengujian
 
@@ -378,7 +382,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-- 40 unit test lulus. Cakupannya: parser AnimeKu, Otakudesu, Samehadaku,
+- 43 unit test lulus. Cakupannya: parser AnimeKu, Otakudesu, Samehadaku,
   LK21 (termasuk filter anime), Tokusatsuindo, resolver embed (AES-GCM,
   AES-CTR, packed JavaScript, HLS, Google Drive, Blogger), dan pembersihan
   teks dari script iklan.

@@ -427,7 +427,15 @@ fn is_anime_entry(entry: &Value) -> bool {
         .and_then(Value::as_array)
         .is_some_and(|classes| {
             classes.iter().filter_map(Value::as_str).any(|class| {
-                class == "tag-anime" || class == "category-animation" || class == "category-anime"
+                matches!(
+                    class,
+                    "tag-anime"
+                        | "category-animation"
+                        | "category-anime"
+                        | "category-animasi"
+                        | "tag-animation"
+                        | "tag-adult-animation"
+                )
             })
         })
 }
@@ -907,6 +915,33 @@ mod tests {
         let items = parse_rest_listing(&value, RestKind::Series);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Drama Contoh");
+    }
+
+    #[test]
+    fn filters_indonesian_animation_tags() {
+        let value: Value = serde_json::from_str(
+            r#"[
+                {
+                    "id": 1,
+                    "type": "post",
+                    "link": "https://layarkaca21.health/anime-contoh/",
+                    "title": {"rendered": "Anime Contoh"},
+                    "class_list": ["post", "category-animasi", "muvicountry-japan"]
+                },
+                {
+                    "id": 2,
+                    "type": "post",
+                    "link": "https://layarkaca21.health/film-contoh/",
+                    "title": {"rendered": "Film Contoh"},
+                    "class_list": ["post", "category-film", "muvicountry-japan"]
+                }
+            ]"#,
+        )
+        .unwrap();
+
+        let items = parse_rest_listing(&value, RestKind::Movie);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Film Contoh");
     }
 
     #[test]

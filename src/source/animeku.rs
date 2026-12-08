@@ -7,6 +7,7 @@ use anyhow::Context;
 use async_trait::async_trait;
 use html_escape::decode_html_entities;
 use reqwest::{header, Client, Url};
+use tokio::task::JoinSet;
 
 use crate::{
     models::{Episode, Listing, Meta, Movie, SearchMode, Stream},
@@ -28,6 +29,8 @@ pub struct Animeku {
     base: String,
     categories: HashMap<String, String>,
     categories_loaded: bool,
+    /// Hasil klasifikasi halaman film: `true` berarti film, `false` series.
+    film_cache: HashMap<String, bool>,
 }
 
 impl Animeku {
@@ -54,48 +57,12 @@ impl Animeku {
             base,
             categories: HashMap::new(),
             categories_loaded: false,
+            film_cache: HashMap::new(),
         }
     }
 
     async fn get_html(&self, url: &str) -> anyhow::Result<String> {
-        let mut last_error = None;
-
-        for attempt in 0..3u64 {
-            let request = self
-                .client
-                .get(url)
-                .header(header::REFERER, &self.base)
-                .header(header::ACCEPT_LANGUAGE, "id-ID,id;q=0.9,en;q=0.8,en;q=0.7")
-                .header(
-                    header::ACCEPT,
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                );
-
-            match request.send().await {
-                Ok(response) if response.status().is_success() => match response.text().await {
-                    Ok(body) => return Ok(body),
-                    Err(error) => last_error = Some(error.into()),
-                },
-                Ok(response) => {
-                    last_error = Some(anyhow::anyhow!(
-                        "{} menolak permintaan ({})",
-                        url,
-                        response.status()
-                    ));
-                    if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
-                        break;
-                    }
-                }
-                Err(error) => last_error = Some(error.into()),
-            }
-
-            if attempt < 2 {
-                tokio::time::sleep(Duration::from_millis(400 * (attempt + 1))).await;
-            }
-        }
-
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("Gagal menghubungi {url}")))
-            .with_context(|| format!("Gagal memuat {url}"))
+        fetch_html(&self.client, &self.base, url).await
     }
 
     async fn ensure_categories(&mut self) -> anyhow::Result<()> {
@@ -143,9 +110,74 @@ impl Animeku {
         }
     }
 
-    pub async fn listing(&self, url: &str) -> anyhow::Result<Listing> {
+    pub async fn listing(&mut self, url: &str) -> anyhow::Result<Listing> {
         let html = self.get_html(url).await?;
-        Ok(parse_listing(&html, url))
+        let mut listing = parse_listing(&html, url);
+
+        if self.is_film_listing(url) {
+            listing.items = self.filter_films(listing.items).await;
+        }
+
+        Ok(listing)
+    }
+
+    fn is_film_listing(&self, url: &str) -> bool {
+        self.categories
+            .get("film")
+            .is_some_and(|film| url.starts_with(film.as_str()))
+            || url.contains("film-anime")
+    }
+
+    /// Halaman "Movie" AnimeKu mencampur film dengan series yang hanya
+    /// menampilkan satu episode (mis. Boruto Eps 154, Kaguya S2 Eps 9).
+    /// Saring lewat judul dan nomor episode di halaman detail.
+    async fn filter_films(&mut self, items: Vec<Movie>) -> Vec<Movie> {
+        let items: Vec<Movie> = items
+            .into_iter()
+            .filter(|item| !title_looks_like_series(&item.title))
+            .collect();
+
+        let unknown: Vec<Movie> = items
+            .iter()
+            .filter(|item| !self.film_cache.contains_key(&item.id))
+            .cloned()
+            .collect();
+
+        for chunk in unknown.chunks(8) {
+            let mut tasks = JoinSet::new();
+
+            for item in chunk {
+                let client = self.client.clone();
+                let base = self.base.clone();
+                let id = item.id.clone();
+                tasks.spawn(async move {
+                    let html = fetch_html(&client, &base, &id).await;
+                    (id, html)
+                });
+            }
+
+            while let Some(joined) = tasks.join_next().await {
+                let Ok((id, html)) = joined else {
+                    continue;
+                };
+                let Ok(html) = html else {
+                    continue;
+                };
+
+                // Hanya buang yang jelas-jelas series; halaman yang gagal
+                // dipastikan tetap tampil supaya film tidak ikut hilang.
+                if detail_is_series(&html) {
+                    self.film_cache.insert(id, false);
+                } else {
+                    self.film_cache.insert(id, true);
+                }
+            }
+        }
+
+        items
+            .into_iter()
+            .filter(|item| *self.film_cache.get(&item.id).unwrap_or(&true))
+            .collect()
     }
 
     pub async fn search_listing(
@@ -201,6 +233,100 @@ impl Source for Animeku {
 
         Ok(embed::resolve(&self.client, url, referer).await)
     }
+}
+
+async fn fetch_html(client: &Client, base: &str, url: &str) -> anyhow::Result<String> {
+    let mut last_error = None;
+
+    for attempt in 0..3u64 {
+        let request = client
+            .get(url)
+            .header(header::REFERER, base)
+            .header(header::ACCEPT_LANGUAGE, "id-ID,id;q=0.9,en;q=0.8,en;q=0.7")
+            .header(
+                header::ACCEPT,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            );
+
+        match request.send().await {
+            Ok(response) if response.status().is_success() => match response.text().await {
+                Ok(body) => return Ok(body),
+                Err(error) => last_error = Some(error.into()),
+            },
+            Ok(response) => {
+                last_error = Some(anyhow::anyhow!(
+                    "{} menolak permintaan ({})",
+                    url,
+                    response.status()
+                ));
+                if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
+                    break;
+                }
+            }
+            Err(error) => last_error = Some(error.into()),
+        }
+
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(400 * (attempt + 1))).await;
+        }
+    }
+
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("Gagal menghubungi {url}")))
+        .with_context(|| format!("Gagal memuat {url}"))
+}
+
+fn meta_episode_count(html: &str) -> Option<u32> {
+    for cap in regex!(
+        r#"(?s)<div[^>]+class=["'][^"']*aku-fakta-k[^"']*["'][^>]*>(.*?)</div>\s*<div[^>]+class=["'][^"']*aku-fakta-v[^"']*["'][^>]*>(.*?)</div>"#
+    )
+    .captures_iter(html)
+    {
+        if !clean_text(&cap[1]).eq_ignore_ascii_case("episode") {
+            continue;
+        }
+
+        let value = clean_text(&cap[2]);
+        return regex!(r"\d+")
+            .find(&value)
+            .and_then(|number| number.as_str().parse().ok());
+    }
+
+    None
+}
+
+fn title_looks_like_series(title: &str) -> bool {
+    let title = title.to_lowercase();
+    title.contains("season") || regex!(r"\bs\d+\b").is_match(&title)
+}
+
+/// Halaman ini jelas series kalau punya beberapa tautan putar, satu tautan
+/// dengan nomor episode di atas 1, atau metadata jumlah episode di atas 1.
+fn detail_is_series(html: &str) -> bool {
+    let mut links: HashMap<String, String> = HashMap::new();
+
+    for cap in regex!(r#"(?s)<a[^>]+href=["']([^"']+)["'][^>]*>(.*?)</a>"#).captures_iter(html) {
+        let href = unescape_js_url(&cap[1]);
+        if !href.contains("/play/") {
+            continue;
+        }
+
+        // Tombol "Mulai Eps 1" dan daftar episode memakai href yang sama.
+        links.entry(href).or_insert_with(|| clean_text(&cap[2]));
+    }
+
+    if links.len() > 1 {
+        return true;
+    }
+
+    if let Some((href, label)) = links.iter().next() {
+        if parse_episode_number(label).is_some_and(|number| number > 1)
+            || parse_episode_number(href).is_some_and(|number| number > 1)
+        {
+            return true;
+        }
+    }
+
+    meta_episode_count(html).is_some_and(|count| count > 1)
 }
 
 fn parse_nav_categories(html: &str) -> HashMap<String, String> {
@@ -296,7 +422,11 @@ fn parse_movie_article(chunk: &str, page_url: &str) -> Option<Movie> {
     let mut info_parts = vec![];
     if let Some(episodes) = episodes {
         if episodes.eq_ignore_ascii_case("movie") {
-            info_parts.push("Film".to_string());
+            info_parts.push(if title_looks_like_series(&title) {
+                "Series".to_string()
+            } else {
+                "Film".to_string()
+            });
         } else {
             info_parts.push(episodes);
         }
@@ -400,7 +530,6 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
 
     let mut episodes = vec![];
     let mut seen = HashSet::new();
-    let mut has_episode_list = false;
 
     for cap in regex!(r#"(?s)<a[^>]+href=["']([^"']+)["'][^>]*>(.*?)</a>"#).captures_iter(html) {
         let href = unescape_js_url(&cap[1]);
@@ -408,7 +537,6 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
             continue;
         }
 
-        has_episode_list = true;
         let id = absolute_url(&movie.id, &href);
         if !seen.insert(id.clone()) {
             continue;
@@ -437,15 +565,11 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
         (None, None) => a.title.cmp(&b.title),
     });
 
-    let is_movie = meta.data.iter().any(|(key, value)| {
-        key.eq_ignore_ascii_case("tipe") && value.to_lowercase().contains("movie")
-    }) || meta
-        .data
-        .iter()
-        .any(|(key, value)| key.eq_ignore_ascii_case("episode") && value.trim() == "1")
-        && !has_episode_list;
+    // Metadata "Episode" tetap dipakai walau daftar episode di halaman hanya
+    // memuat satu tautan; series ongoing sering baru menampilkan episode
+    // terbaru saja.
+    let series = detail_is_series(html) || title_looks_like_series(&title);
 
-    let series = !is_movie && (episodes.len() > 1 || has_episode_list);
     for episode in &mut episodes {
         episode.is_series = series;
     }
@@ -461,13 +585,9 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
                 id: absolute_url(&movie.id, &href),
                 title: title.clone(),
                 number: Some(1),
-                is_series: false,
+                is_series: series,
             });
         }
-    }
-
-    if episodes.len() == 1 {
-        episodes[0].is_series = false;
     }
 
     // Supaya judul anime tetap terlihat kalau halaman detail tidak lengkap.
@@ -516,7 +636,7 @@ fn parse_streams(html: &str, episode: &Episode) -> Vec<Stream> {
 }
 
 fn parse_episode_number(label: &str) -> Option<u32> {
-    regex!(r#"(?i)(?:eps?|episode)\s*(\d+)"#)
+    regex!(r#"(?i)(?:eps?|episode)[\s:_-]*(\d+)"#)
         .captures(label)
         .and_then(|cap| cap[1].parse().ok())
         .or_else(|| {
@@ -611,6 +731,7 @@ mod tests {
         assert_eq!(episodes.len(), 3);
         assert_eq!(episodes[0].title, "Episode 10");
         assert_eq!(episodes[0].number, Some(10));
+        assert!(episodes[0].is_series);
     }
 
     #[test]
@@ -663,7 +784,38 @@ mod tests {
         assert_eq!(meta.synopsis.as_deref(), Some("Sinopsis contoh."));
         assert_eq!(episodes.len(), 1);
         assert_eq!(episodes[0].number, Some(1));
-        assert!(!episodes[0].is_series);
+        assert!(episodes[0].is_series);
+    }
+
+    #[test]
+    fn detects_series_from_episode_number_or_count() {
+        let many = r#"
+          <a href="https://ww2.animeku.lol/play/x-episode-1/">Eps 1</a>
+          <a href="https://ww2.animeku.lol/play/x-episode-2/">Eps 2</a>
+        "#;
+        assert!(detail_is_series(many));
+
+        let single_late = r#"
+          <div class="aku-fakta-k">Episode</div><div class="aku-fakta-v">1</div>
+          <a href="https://ww2.animeku.lol/play/boruto-episode-154-abc/">Eps 154</a>
+        "#;
+        assert!(detail_is_series(single_late));
+
+        let bare_slug = r#"
+          <a href="https://ww2.animeku.lol/play/kaguya-sama-season-2-episode-9-n5w5c5d/">▶</a>
+        "#;
+        assert!(detail_is_series(bare_slug));
+
+        let film = r#"
+          <div class="aku-fakta-k">Episode</div><div class="aku-fakta-v">1</div>
+          <a href="https://ww2.animeku.lol/play/film-contoh/">▶ Mulai Eps 1</a>
+        "#;
+        assert!(!detail_is_series(film));
+        assert!(!title_looks_like_series("One Piece Film Strong World"));
+        assert!(title_looks_like_series(
+            "Kaguya Sama Wa Kokurasetai Season 2"
+        ));
+        assert!(title_looks_like_series("Isekai Quartet S2"));
     }
 
     #[test]

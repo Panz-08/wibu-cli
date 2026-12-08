@@ -9,7 +9,9 @@ use reqwest::Client;
 
 use crate::{
     history::HistoryEntry,
-    input::{choice, confirm, main_menu, optional_query, search_prompt, MenuAction},
+    input::{
+        choice, confirm, episode_choice, main_menu, optional_query, search_prompt, MenuAction,
+    },
     models::{Episode, Listing, Meta, Movie, SearchMode, Stream},
     source::{
         animeku::Animeku, embed, lk21::Lk21, otakudesu::Otakudesu, samehadaku::Samehadaku,
@@ -752,7 +754,10 @@ async fn show_anime(backend: &mut Backend, movie: Movie) -> anyhow::Result<()> {
             episodes.iter().cloned().map(EpisodePick::Episode).collect();
         options.push(EpisodePick::Back);
 
-        let picked = choice(options, "Pilih episode", true)?;
+        let picked = episode_choice(options, "Pilih episode", |pick| match pick {
+            EpisodePick::Episode(episode) => episode.number,
+            EpisodePick::Back => None,
+        })?;
         let episode = match picked {
             EpisodePick::Back => return Ok(()),
             EpisodePick::Episode(episode) => episode,

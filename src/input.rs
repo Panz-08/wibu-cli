@@ -112,9 +112,87 @@ pub fn choice<T: std::fmt::Display + Clone>(
     Ok(options[selected].clone())
 }
 
+fn parse_episode_input(input: &str) -> Option<u32> {
+    let digits: String = input.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+/// Memilih episode lewat nomor (mis. `1`, `eps 1`, `episode 12`) atau daftar.
+///
+/// Pencarian fuzzy bawaan dialoguer memberi skor yang sama untuk `Episode 1`
+/// dan `Episode 10`/`19`, sehingga mengetik `1` bisa memilih episode jauh.
+/// Di sini nomor diketik dibaca persis, sedangkan daftar tetap tersedia kalau
+/// pengguna mengosongkan input.
+pub fn episode_choice<T>(
+    options: Vec<T>,
+    prompt: &str,
+    number_of: impl Fn(&T) -> Option<u32>,
+) -> anyhow::Result<T>
+where
+    T: std::fmt::Display + Clone,
+{
+    anyhow::ensure!(!options.is_empty(), "Tidak ada pilihan yang tersedia");
+
+    loop {
+        let input: String = Input::with_theme(&theme())
+            .with_prompt(format!("{prompt} (nomor, kosong = daftar)"))
+            .allow_empty(true)
+            .interact_text()?;
+        let input = input.trim();
+
+        if input.is_empty() {
+            let selected = Select::with_theme(&theme())
+                .with_prompt(prompt)
+                .default(0)
+                .max_length(12)
+                .items(&options)
+                .interact()?;
+            return Ok(options[selected].clone());
+        }
+
+        if let Some(number) = parse_episode_input(input) {
+            if let Some(found) = options
+                .iter()
+                .find(|option| number_of(option) == Some(number))
+            {
+                return Ok(found.clone());
+            }
+
+            eprintln!(
+                "{}",
+                style(format!("Episode {number} tidak ada di daftar.")).red()
+            );
+        } else {
+            eprintln!(
+                "{}",
+                style("Masukkan nomor episode, atau kosongkan untuk memilih dari daftar.").red()
+            );
+        }
+    }
+}
+
 pub fn confirm(prompt: &str, default: bool) -> anyhow::Result<bool> {
     Ok(dialoguer::Confirm::with_theme(&theme())
         .with_prompt(prompt)
         .default(default)
         .interact()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_episode_input;
+
+    #[test]
+    fn parses_episode_number_input() {
+        assert_eq!(parse_episode_input("1"), Some(1));
+        assert_eq!(parse_episode_input(" 12 "), Some(12));
+        assert_eq!(parse_episode_input("eps 1"), Some(1));
+        assert_eq!(parse_episode_input("Episode 25"), Some(25));
+        assert_eq!(parse_episode_input("e03"), Some(3));
+        assert_eq!(parse_episode_input("kembali"), None);
+    }
 }
