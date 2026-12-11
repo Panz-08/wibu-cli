@@ -51,6 +51,9 @@ pub struct Movie {
     pub info: Option<String>,
     /// URL poster kalau tersedia dari halaman daftar.
     pub poster_url: Option<String>,
+    /// ID sumber asal (mis. `animeku`) saat hasil digabung dari beberapa
+    /// sumber. Kosong berarti sumber aktif di backend.
+    pub provider: Option<String>,
 }
 
 impl std::fmt::Display for Movie {
@@ -73,6 +76,8 @@ pub struct Episode {
     /// Nomor episode kalau bisa dibaca dari judul.
     pub number: Option<u32>,
     pub is_series: bool,
+    /// ID sumber asal kalau episode berasal dari backend multi sumber.
+    pub provider: Option<String>,
 }
 
 impl std::fmt::Display for Episode {
@@ -108,6 +113,8 @@ pub struct Stream {
     pub referer: Option<String>,
     /// Kalau masih perlu request admin-ajax dulu.
     pub mirror: Option<Mirror>,
+    /// ID sumber asal kalau server berasal dari backend multi sumber.
+    pub provider: Option<String>,
 }
 
 impl std::fmt::Display for Stream {

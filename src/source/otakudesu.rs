@@ -11,7 +11,7 @@ use crate::{
     models::{Download, DownloadLink, Episode, Meta, Mirror, Movie, SearchMode, Stream},
     regex,
     source::{embed, Source},
-    util::{clean_text, html_to_text, unescape_js_url},
+    util::{clean_text, episode_number, html_to_text, normalize_episode_order, unescape_js_url},
 };
 
 const BASE: &str = "https://otakudesu.blog";
@@ -174,6 +174,7 @@ impl Source for Otakudesu {
                     Some(info_parts.join(" • "))
                 },
                 poster_url: None,
+                ..Default::default()
             });
         }
 
@@ -224,17 +225,26 @@ impl Source for Otakudesu {
                 continue;
             }
 
-            let title = clean_text(&cap[2]);
-            if title.is_empty() {
+            let label = clean_text(&cap[2]);
+            if label.is_empty() {
                 continue;
             }
 
-            let number = episode_number(&title);
+            let number = episode_number(&label).or_else(|| episode_number(href));
+            let title = match number {
+                Some(number) if label.to_lowercase().contains("(end)") => {
+                    format!("Episode {number} (End)")
+                }
+                Some(number) => format!("Episode {number}"),
+                None => label,
+            };
+
             episodes.push(Episode {
                 id,
                 title,
                 number,
                 is_series: true,
+                ..Default::default()
             });
         }
 
@@ -245,8 +255,11 @@ impl Source for Otakudesu {
                 title: movie.title.clone(),
                 number: Some(1),
                 is_series: false,
+                ..Default::default()
             });
         }
+
+        normalize_episode_order(&mut episodes);
 
         meta.downloads = parse_downloads(&html);
 
@@ -273,6 +286,7 @@ impl Source for Otakudesu {
                 url: Some(unescape_js_url(&cap[1])),
                 referer: Some(episode.id.clone()),
                 mirror: None,
+                ..Default::default()
             });
         }
 
@@ -318,6 +332,7 @@ impl Source for Otakudesu {
                         nonce_action: nonce_action.clone(),
                         mirror_action: mirror_action.clone(),
                     }),
+                    ..Default::default()
                 });
             }
         }
@@ -476,12 +491,6 @@ fn extract_iframe(html: &str) -> Option<String> {
     regex!(r#"(?s)<iframe[^>]+src=["']([^"']+)["']"#)
         .captures(html)
         .map(|cap| unescape_js_url(&cap[1]))
-}
-
-fn episode_number(title: &str) -> Option<u32> {
-    regex!(r#"(?i)episode\s*(\d+)"#)
-        .captures(title)
-        .and_then(|cap| cap[1].parse().ok())
 }
 
 #[cfg(test)]

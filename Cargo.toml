@@ -1,6 +1,6 @@
 [package]
 name = "wibu-cli"
-version = "1.4.1"
+version = "1.5.0"
 edition = "2021"
 authors = ["panz-08"]
 description = "Streaming anime, film Jepang, dan tokusatsu langsung dari terminal"

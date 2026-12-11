@@ -14,7 +14,7 @@ use image::{imageops::FilterType, DynamicImage, GenericImageView};
 use reqwest::Client;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::models::Meta;
+use crate::models::{Episode, Meta};
 
 #[macro_export]
 macro_rules! regex {
@@ -87,6 +87,104 @@ pub fn truncate(input: &str, max: usize) -> String {
     } else {
         short
     }
+}
+
+/// Baca nomor episode dari judul atau URL.
+///
+/// Sumber menulis nomor dengan gaya yang berbeda-beda: `Eps 1`, `Episode 10`,
+/// `Ep. 5`, `S01E03`, `#12`, atau URL `...-episode-7-sub-indo`. Semua bentuk
+/// itu harus menghasilkan angka yang sama supaya daftar episode bisa diurutkan
+/// secara numerik, bukan menurut urutan HTML atau teks.
+pub fn episode_number(input: &str) -> Option<u32> {
+    let decoded = decode_html_entities(input);
+    let text = decoded.trim();
+    if text.is_empty() {
+        return None;
+    }
+
+    // S01E03 / Season 1 Episode 3.
+    if let Some(number) =
+        regex!(r"(?i)\bs\s*\d{1,2}\s*[-._ ]?\s*e(?:p|ps|pisode)?\s*[-._: ]?\s*(\d{1,4})\b")
+            .captures(text)
+            .and_then(|cap| cap[1].parse().ok())
+    {
+        return Some(number);
+    }
+
+    // Episode 12, Eps 12, Ep. 12, e12.
+    if let Some(number) = regex!(r"(?i)\b(?:episode|episod|eps?|e)\s*[-._:# ]?\s*(\d{1,4})(?:\b|$)")
+        .captures(text)
+        .and_then(|cap| cap[1].parse().ok())
+    {
+        return Some(number);
+    }
+
+    // Label singkat: "12", "#12", "12 - Judul".
+    if let Some(number) = regex!(r"(?i)^\s*#?\s*(\d{1,4})(?:\s*[-–—:.]|\s*$)")
+        .captures(text)
+        .and_then(|cap| cap[1].parse().ok())
+    {
+        return Some(number);
+    }
+
+    None
+}
+
+/// Rapikan daftar episode sebelum ditampilkan.
+///
+/// Nomor yang belum terbaca diisi dari judul/URL, lalu daftar diurutkan dari
+/// episode paling awal. Episode tanpa nomor diletakkan di akhir supaya tidak
+/// menyelip di antara episode bernomor.
+pub fn normalize_episode_order(episodes: &mut [Episode]) {
+    for episode in episodes.iter_mut() {
+        if episode.number.is_none() {
+            episode.number = episode_number(&episode.title).or_else(|| episode_number(&episode.id));
+        }
+
+        if let Some(number) = episode.number {
+            if episode.title.trim().is_empty() || episode.title.eq_ignore_ascii_case("episode") {
+                episode.title = format!("Episode {number}");
+            }
+        }
+    }
+
+    episodes.sort_by(|left, right| match (left.number, right.number) {
+        (Some(a), Some(b)) => a
+            .cmp(&b)
+            .then_with(|| natural_cmp(&left.title, &right.title)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => natural_cmp(&left.title, &right.title),
+    });
+}
+
+/// Urutkan teks dengan angka di dalamnya secara alami: `Episode 2` sebelum
+/// `Episode 10`. Dipakai sebagai penentu terakhir kalau nomor tidak terbaca.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    fn parts(input: &str) -> Vec<String> {
+        regex!(r"\d+|\D+")
+            .find_iter(&input.to_lowercase())
+            .map(|part| part.as_str().to_string())
+            .collect()
+    }
+
+    let a_parts = parts(a);
+    let b_parts = parts(b);
+
+    for (left, right) in a_parts.iter().zip(b_parts.iter()) {
+        let ordering = match (left.parse::<u64>(), right.parse::<u64>()) {
+            (Ok(left), Ok(right)) => left.cmp(&right),
+            _ => left.cmp(right),
+        };
+
+        if ordering != Ordering::Equal {
+            return ordering;
+        }
+    }
+
+    a_parts.len().cmp(&b_parts.len())
 }
 
 pub fn truncate_width(input: &str, width: usize) -> String {
@@ -205,7 +303,7 @@ pub fn clearscreen_and_show_banner() -> anyhow::Result<()> {
     );
     println!(
         "  {}  {}",
-        "Sumber: AnimeKu · LK21 · Tokusatsuindo".dimmed(),
+        "Sumber: AnimeKu · Otakudesu · Samehadaku · LK21 · Tokusatsuindo".dimmed(),
         "· Ctrl+C keluar.".dimmed()
     );
     println!();
@@ -630,5 +728,56 @@ mod tests {
 
         assert_eq!(html_to_text(html), "Baris pertama.\nBaris kedua.");
         assert_eq!(clean_text(html), "Baris pertama. Baris kedua.");
+    }
+
+    #[test]
+    fn parses_episode_number_from_labels_and_urls() {
+        assert_eq!(episode_number("Eps 1"), Some(1));
+        assert_eq!(episode_number("Episode 10"), Some(10));
+        assert_eq!(episode_number("Ep. 5"), Some(5));
+        assert_eq!(episode_number("e03"), Some(3));
+        assert_eq!(episode_number("#12"), Some(12));
+        assert_eq!(episode_number("12 - Judul"), Some(12));
+        assert_eq!(episode_number("S01E07"), Some(7));
+        assert_eq!(
+            episode_number("https://contoh/play/anime-episode-24-sub-indo/"),
+            Some(24)
+        );
+        assert_eq!(episode_number("Cover"), None);
+    }
+
+    #[test]
+    fn normalizes_episode_order_numerically() {
+        let mut episodes = vec![
+            Episode {
+                id: "https://contoh/play/anime-episode-10/".to_string(),
+                title: "Eps 10".to_string(),
+                number: None,
+                ..Default::default()
+            },
+            Episode {
+                id: "https://contoh/play/anime-episode-2/".to_string(),
+                title: "Eps 2".to_string(),
+                number: None,
+                ..Default::default()
+            },
+            Episode {
+                id: "https://contoh/play/anime-episode-1/".to_string(),
+                title: String::new(),
+                number: Some(1),
+                ..Default::default()
+            },
+        ];
+
+        normalize_episode_order(&mut episodes);
+
+        assert_eq!(
+            episodes
+                .iter()
+                .map(|episode| episode.number)
+                .collect::<Vec<_>>(),
+            vec![Some(1), Some(2), Some(10)]
+        );
+        assert_eq!(episodes[0].title, "Episode 1");
     }
 }

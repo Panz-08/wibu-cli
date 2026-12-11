@@ -69,6 +69,7 @@ impl fmt::Display for HistoryEntry {
 
 pub fn source_label(source: &str) -> &'static str {
     match source {
+        "multi" => "Multi sumber",
         "animeku" => "AnimeKu",
         "otakudesu" => "Otakudesu",
         "samehadaku" => "Samehadaku",

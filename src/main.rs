@@ -14,8 +14,8 @@ use crate::{
     },
     models::{Episode, Listing, Meta, Movie, SearchMode, Stream},
     source::{
-        animeku::Animeku, embed, lk21::Lk21, otakudesu::Otakudesu, samehadaku::Samehadaku,
-        tokusatsu::Tokusatsuindo, Source,
+        animeku::Animeku, embed, lk21::Lk21, multi::Multi, otakudesu::Otakudesu,
+        samehadaku::Samehadaku, tokusatsu::Tokusatsuindo, Source,
     },
     util::{
         clearscreen_and_show_banner, error, info, loading, open_in_browser, print_rule,
@@ -31,6 +31,7 @@ mod util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceKind {
+    Multi,
     Animeku,
     Otakudesu,
     Samehadaku,
@@ -39,6 +40,7 @@ enum SourceKind {
 }
 
 enum BackendKind {
+    Multi(Multi),
     Animeku(Animeku),
     Otakudesu(Otakudesu),
     Samehadaku(Samehadaku),
@@ -54,11 +56,12 @@ struct Backend {
 impl Backend {
     fn new(forced: Option<SourceKind>) -> Self {
         let kind = match forced {
+            Some(SourceKind::Animeku) => BackendKind::Animeku(Animeku::new()),
             Some(SourceKind::Otakudesu) => BackendKind::Otakudesu(Otakudesu::new()),
             Some(SourceKind::Samehadaku) => BackendKind::Samehadaku(Samehadaku::new()),
             Some(SourceKind::Lk21) => BackendKind::Lk21(Lk21::new()),
             Some(SourceKind::Tokusatsu) => BackendKind::Tokusatsu(Tokusatsuindo::new()),
-            _ => BackendKind::Animeku(Animeku::new()),
+            Some(SourceKind::Multi) | None => BackendKind::Multi(Multi::new()),
         };
 
         Self { kind, forced }
@@ -66,6 +69,7 @@ impl Backend {
 
     fn name(&self) -> &'static str {
         match &self.kind {
+            BackendKind::Multi(source) => source.name(),
             BackendKind::Animeku(source) => source.name(),
             BackendKind::Otakudesu(source) => source.name(),
             BackendKind::Samehadaku(source) => source.name(),
@@ -80,6 +84,7 @@ impl Backend {
 
     fn source_id(&self) -> &'static str {
         match &self.kind {
+            BackendKind::Multi(_) => "multi",
             BackendKind::Animeku(_) => "animeku",
             BackendKind::Otakudesu(_) => "otakudesu",
             BackendKind::Samehadaku(_) => "samehadaku",
@@ -88,7 +93,27 @@ impl Backend {
         }
     }
 
+    /// Sumber yang dicatat di riwayat. Untuk backend multi, pakai sumber asal
+    /// episode supaya "Lanjutkan tontonan" kembali ke provider yang benar.
+    fn record_source<'a>(&'a self, episode: &'a Episode) -> &'a str {
+        match episode.provider.as_deref() {
+            Some(provider) if provider != "multi" => provider,
+            _ => self.source_id(),
+        }
+    }
+
+    fn source_name_for<'a>(&'a self, movie: &'a Movie) -> &'a str {
+        match movie.provider.as_deref() {
+            Some(provider) => history::source_label(provider),
+            None => self.name(),
+        }
+    }
+
     async fn search(&mut self, query: &str, mode: SearchMode) -> anyhow::Result<Vec<Movie>> {
+        if let BackendKind::Multi(source) = &mut self.kind {
+            return source.search(query, mode).await;
+        }
+
         if matches!(self.kind, BackendKind::Lk21(_) | BackendKind::Tokusatsu(_)) {
             return match &mut self.kind {
                 BackendKind::Lk21(source) => source.search(query, mode).await,
@@ -191,6 +216,7 @@ impl Backend {
             BackendKind::Samehadaku(source) => source.search(query, mode).await,
             BackendKind::Animeku(_)
             | BackendKind::Otakudesu(_)
+            | BackendKind::Multi(_)
             | BackendKind::Lk21(_)
             | BackendKind::Tokusatsu(_) => unreachable!(),
         }
@@ -201,6 +227,10 @@ impl Backend {
         query: Option<&str>,
         mode: SearchMode,
     ) -> anyhow::Result<Listing> {
+        if let BackendKind::Multi(source) = &mut self.kind {
+            return source.search_listing(query, mode).await;
+        }
+
         if matches!(self.kind, BackendKind::Lk21(_) | BackendKind::Tokusatsu(_)) {
             return match &mut self.kind {
                 BackendKind::Lk21(source) => source.search_listing(query.unwrap_or(""), mode).await,
@@ -307,6 +337,7 @@ impl Backend {
             }
             BackendKind::Animeku(_)
             | BackendKind::Otakudesu(_)
+            | BackendKind::Multi(_)
             | BackendKind::Lk21(_)
             | BackendKind::Tokusatsu(_) => unreachable!(),
         }
@@ -314,6 +345,7 @@ impl Backend {
 
     async fn listing(&mut self, url: &str) -> anyhow::Result<Listing> {
         match &mut self.kind {
+            BackendKind::Multi(source) => source.listing(url).await,
             BackendKind::Animeku(source) => source.listing(url).await,
             BackendKind::Lk21(source) => source.listing(url).await,
             BackendKind::Otakudesu(_) | BackendKind::Samehadaku(_) | BackendKind::Tokusatsu(_) => {
@@ -324,6 +356,7 @@ impl Backend {
 
     async fn episodes(&self, movie: &Movie) -> anyhow::Result<(Vec<Episode>, Meta)> {
         match &self.kind {
+            BackendKind::Multi(source) => source.episodes(movie).await,
             BackendKind::Animeku(source) => source.episodes(movie).await,
             BackendKind::Otakudesu(source) => source.episodes(movie).await,
             BackendKind::Samehadaku(source) => source.episodes(movie).await,
@@ -334,6 +367,7 @@ impl Backend {
 
     async fn streams(&self, episode: &Episode) -> anyhow::Result<Vec<Stream>> {
         match &self.kind {
+            BackendKind::Multi(source) => source.streams(episode).await,
             BackendKind::Animeku(source) => source.streams(episode).await,
             BackendKind::Otakudesu(source) => source.streams(episode).await,
             BackendKind::Samehadaku(source) => source.streams(episode).await,
@@ -344,6 +378,7 @@ impl Backend {
 
     async fn resolve(&self, stream: &Stream) -> anyhow::Result<Option<String>> {
         match &self.kind {
+            BackendKind::Multi(source) => source.resolve(stream).await,
             BackendKind::Animeku(source) => source.resolve(stream).await,
             BackendKind::Otakudesu(source) => source.resolve(stream).await,
             BackendKind::Samehadaku(source) => source.resolve(stream).await,
@@ -421,6 +456,7 @@ fn run() -> anyhow::Result<()> {
 
 fn kind_from_id(value: &str) -> Option<SourceKind> {
     match value {
+        "multi" => Some(SourceKind::Multi),
         "animeku" => Some(SourceKind::Animeku),
         "otakudesu" => Some(SourceKind::Otakudesu),
         "samehadaku" => Some(SourceKind::Samehadaku),
@@ -440,18 +476,19 @@ fn parse_source_arg(args: &[String]) -> anyhow::Result<Option<SourceKind>> {
         .map(|value| value.to_lowercase())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "--source butuh nilai animeku, otakudesu, samehadaku, jepang, atau tokusatsu"
+                "--source butuh nilai multi, animeku, otakudesu, samehadaku, jepang, atau tokusatsu"
             )
         })?;
 
     match value.as_str() {
+        "multi" | "semua" | "all" => Ok(Some(SourceKind::Multi)),
         "animeku" | "animeku.lol" | "aku" => Ok(Some(SourceKind::Animeku)),
         "otakudesu" | "otakudesu.blog" | "otaku" => Ok(Some(SourceKind::Otakudesu)),
         "samehadaku" | "samehadaku.today" | "sameh" => Ok(Some(SourceKind::Samehadaku)),
         "jepang" | "lk21" | "layarkaca21" | "film-jepang" => Ok(Some(SourceKind::Lk21)),
         "tokusatsu" | "toku" | "tokusatsuindo" => Ok(Some(SourceKind::Tokusatsu)),
         other => anyhow::bail!(
-            "Sumber '{other}' tidak dikenal. Gunakan animeku, otakudesu, samehadaku, jepang, atau tokusatsu."
+            "Sumber '{other}' tidak dikenal. Gunakan multi, animeku, otakudesu, samehadaku, jepang, atau tokusatsu."
         ),
     }
 }
@@ -466,9 +503,10 @@ Pemakaian:
   wibu-cli                     jalankan mode interaktif
   wibu-cli --version           tampilkan versi
   wibu-cli --help              tampilkan bantuan
-  wibu-cli --source animeku    paksa sumber AnimeKu (default)
+  wibu-cli --source multi     cari di AnimeKu, Otakudesu, dan Samehadaku (default)
+  wibu-cli --source animeku    paksa sumber AnimeKu
   wibu-cli --source otakudesu  paksa sumber Otakudesu
-  wibu-cli --source samehadaku  paksa sumber Samehadaku (cadangan ketiga)
+  wibu-cli --source samehadaku  paksa sumber Samehadaku
   wibu-cli --source jepang     pakai LK21 untuk film/series Jepang
   wibu-cli --source tokusatsu  pakai Tokusatsuindo untuk Ultraman dkk.
   wibu-cli --probe <judul> [n] uji pencarian, episode, dan resolve
@@ -476,6 +514,7 @@ Pemakaian:
 
 Menu interaktif juga punya Lanjutkan tontonan, Film Jepang, Series & drama
 Jepang, dan Tokusatsu (Ultraman, Kamen Rider, Super Sentai).
+Daftar episode selalu diurutkan dari episode paling awal.
 Riwayat tontonan disimpan di ~/.local/share/wibu-cli/history.json (mengikuti
 XDG_DATA_HOME). Hapus lewat menu Lanjutkan tontonan atau hapus file tersebut.
 
@@ -488,7 +527,7 @@ Variabel lingkungan:
   WIBU_BROWSER=1        selalu buka browser, jangan pakai MPV
   WIBU_DATA_DIR=<dir>   lokasi penyimpanan riwayat tontonan
 
-Sumber anime: AnimeKu (https://animeku.lol), cadangan Otakudesu dan Samehadaku.
+Sumber anime: AnimeKu, Otakudesu, dan Samehadaku (multi sumber).
 Sumber Jepang: LK21 (film & series) dan Tokusatsuindo (Ultraman dkk.).
 Dibuat oleh panz-08 - https://github.com/Panz-08/wibu-cli",
         env!("CARGO_PKG_VERSION")
@@ -543,6 +582,7 @@ async fn app(source: Option<SourceKind>) -> anyhow::Result<()> {
 
 fn anime_backend(forced: Option<SourceKind>) -> Backend {
     let forced = match forced {
+        Some(SourceKind::Multi) => Some(SourceKind::Multi),
         Some(SourceKind::Animeku) => Some(SourceKind::Animeku),
         Some(SourceKind::Otakudesu) => Some(SourceKind::Otakudesu),
         Some(SourceKind::Samehadaku) => Some(SourceKind::Samehadaku),
@@ -583,12 +623,14 @@ async fn continue_flow() -> anyhow::Result<()> {
                 title: entry.title.clone(),
                 info: entry.info.clone(),
                 poster_url: entry.poster_url.clone(),
+                provider: Some(entry.source.clone()),
             };
             let episode = Episode {
                 id: entry.episode_id.clone(),
                 title: entry.episode_title.clone(),
                 number: entry.episode_number,
                 is_series: entry.is_series,
+                provider: Some(entry.source.clone()),
             };
 
             clearscreen_and_show_banner()?;
@@ -726,7 +768,7 @@ async fn show_anime(backend: &mut Backend, movie: Movie) -> anyhow::Result<()> {
     }
 
     clearscreen_and_show_banner()?;
-    show_meta_card(&movie.title, &meta, backend.name()).await;
+    show_meta_card(&movie.title, &meta, backend.source_name_for(&movie)).await;
 
     if episodes.is_empty() {
         warn("Tidak ada episode yang bisa diputar dari judul ini.");
@@ -819,7 +861,7 @@ async fn play_episode(backend: &Backend, movie: &Movie, episode: &Episode) -> an
     };
 
     if browser_forced() {
-        history::record(backend.source_id(), movie, episode);
+        history::record(backend.record_source(episode), movie, episode);
         open_in_browser(&episode.id)?;
         return Ok(true);
     }
@@ -827,7 +869,7 @@ async fn play_episode(backend: &Backend, movie: &Movie, episode: &Episode) -> an
     if !crate::util::mpv_available() {
         warn("MPV tidak ditemukan di PATH.");
         if confirm("Buka di browser sebagai gantinya?", true)? {
-            history::record(backend.source_id(), movie, episode);
+            history::record(backend.record_source(episode), movie, episode);
             open_in_browser(&episode.id)?;
             return Ok(true);
         }
@@ -888,7 +930,7 @@ async fn play_episode(backend: &Backend, movie: &Movie, episode: &Episode) -> an
         let referer = stream.referer.as_deref().unwrap_or(&episode.id);
         match crate::util::play_with_mpv(&url, &title, referer) {
             Ok(()) => {
-                history::record(backend.source_id(), movie, episode);
+                history::record(backend.record_source(episode), movie, episode);
                 return Ok(true);
             }
             Err(mpv_error) => {

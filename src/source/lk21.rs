@@ -13,7 +13,7 @@ use crate::{
     models::{Episode, Listing, Meta, Movie, SearchMode, Stream},
     regex,
     source::{embed, Source},
-    util::{clean_text, html_to_text, unescape_js_url},
+    util::{clean_text, episode_number, html_to_text, normalize_episode_order, unescape_js_url},
 };
 
 const DEFAULT_BASE: &str = "https://layarkaca21.health";
@@ -460,6 +460,7 @@ fn parse_rest_movie(entry: &Value, kind: RestKind) -> Option<Movie> {
         title,
         info: Some(kind.label().to_string()),
         poster_url,
+        ..Default::default()
     })
 }
 
@@ -596,7 +597,7 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
             .captures(&cap[1])
             .map(|cap| clean_text(&cap[1]));
         let label = title_attr.unwrap_or_else(|| clean_text(&cap[2]));
-        let number = parse_episode_number(&label);
+        let number = episode_number(&label).or_else(|| episode_number(&href));
         let id = absolute_url(&movie.id, &href);
 
         if !seen.insert(id.clone()) {
@@ -610,6 +611,7 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
                 .unwrap_or(label),
             number,
             is_series: true,
+            ..Default::default()
         });
     }
 
@@ -623,7 +625,7 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
             }
 
             let label = clean_text(&cap[2]);
-            let number = parse_episode_number(&label);
+            let number = episode_number(&label).or_else(|| episode_number(&cap[1]));
 
             episodes.push(Episode {
                 id,
@@ -632,6 +634,7 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
                     .unwrap_or(label),
                 number,
                 is_series: true,
+                ..Default::default()
             });
         }
     }
@@ -642,15 +645,11 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
             title: title.clone(),
             number: Some(1),
             is_series: false,
+            ..Default::default()
         });
     }
 
-    episodes.sort_by(|a, b| match (a.number, b.number) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.title.cmp(&b.title),
-    });
+    normalize_episode_order(&mut episodes);
 
     if meta.data.is_empty() {
         meta.data.push(("Judul".to_string(), title));
@@ -687,6 +686,7 @@ fn parse_watch_streams(value: &Value, page_url: &str) -> Vec<Stream> {
             url: Some(url),
             referer: Some(page_url.to_string()),
             mirror: None,
+            ..Default::default()
         });
     };
 
@@ -772,6 +772,7 @@ fn extract_streams(body: &str, page_url: &str) -> Vec<Stream> {
             url: Some(url),
             referer: Some(page_url.to_string()),
             mirror: None,
+            ..Default::default()
         });
     }
 
@@ -789,6 +790,7 @@ fn extract_streams(body: &str, page_url: &str) -> Vec<Stream> {
             url: Some(url),
             referer: Some(page_url.to_string()),
             mirror: None,
+            ..Default::default()
         });
     }
 
@@ -826,20 +828,6 @@ fn host_label(url: &str) -> String {
                 .map(|host| host.trim_start_matches("www.").to_string())
         })
         .unwrap_or_else(|| "embed".to_string())
-}
-
-fn parse_episode_number(label: &str) -> Option<u32> {
-    regex!(r#"(?i)(?:episode|eps?)\s*(\d+)"#)
-        .captures(label)
-        .and_then(|cap| cap[1].parse().ok())
-        .or_else(|| {
-            let trimmed = label.trim();
-            if trimmed.len() <= 5 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
-                trimmed.parse().ok()
-            } else {
-                None
-            }
-        })
 }
 
 fn clean_lk21_title(input: &str) -> String {

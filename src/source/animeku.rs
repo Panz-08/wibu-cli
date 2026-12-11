@@ -13,7 +13,7 @@ use crate::{
     models::{Episode, Listing, Meta, Movie, SearchMode, Stream},
     regex,
     source::{embed, Source},
-    util::{clean_text, html_to_text, unescape_js_url},
+    util::{clean_text, episode_number, html_to_text, normalize_episode_order, unescape_js_url},
 };
 
 const DEFAULT_BASE: &str = "https://animeku.lol";
@@ -319,8 +319,8 @@ fn detail_is_series(html: &str) -> bool {
     }
 
     if let Some((href, label)) = links.iter().next() {
-        if parse_episode_number(label).is_some_and(|number| number > 1)
-            || parse_episode_number(href).is_some_and(|number| number > 1)
+        if episode_number(label).is_some_and(|number| number > 1)
+            || episode_number(href).is_some_and(|number| number > 1)
         {
             return true;
         }
@@ -444,6 +444,7 @@ fn parse_movie_article(chunk: &str, page_url: &str) -> Option<Movie> {
             Some(info_parts.join(" • "))
         },
         poster_url,
+        ..Default::default()
     })
 }
 
@@ -543,7 +544,7 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
         }
 
         let label = clean_text(&cap[2]);
-        let number = parse_episode_number(&label);
+        let number = episode_number(&label).or_else(|| episode_number(&href));
         let title = match number {
             Some(number) => format!("Episode {number}"),
             None if label.is_empty() => "Episode".to_string(),
@@ -555,15 +556,13 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
             title,
             number,
             is_series: true,
+            ..Default::default()
         });
     }
 
-    episodes.sort_by(|a, b| match (a.number, b.number) {
-        (Some(a), Some(b)) => b.cmp(&a),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.title.cmp(&b.title),
-    });
+    // Semua sumber diurutkan dari episode paling awal supaya nomor episode
+    // tidak melompat-lompat saat dipilih.
+    normalize_episode_order(&mut episodes);
 
     // Metadata "Episode" tetap dipakai walau daftar episode di halaman hanya
     // memuat satu tautan; series ongoing sering baru menampilkan episode
@@ -586,6 +585,7 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
                 title: title.clone(),
                 number: Some(1),
                 is_series: series,
+                ..Default::default()
             });
         }
     }
@@ -616,6 +616,7 @@ fn parse_streams(html: &str, episode: &Episode) -> Vec<Stream> {
             url: Some(absolute_url(&episode.id, &iframe)),
             referer,
             mirror: None,
+            ..Default::default()
         }];
     }
 
@@ -629,24 +630,11 @@ fn parse_streams(html: &str, episode: &Episode) -> Vec<Stream> {
             url: Some(absolute_url(&episode.id, &source)),
             referer,
             mirror: None,
+            ..Default::default()
         }];
     }
 
     vec![]
-}
-
-fn parse_episode_number(label: &str) -> Option<u32> {
-    regex!(r#"(?i)(?:eps?|episode)[\s:_-]*(\d+)"#)
-        .captures(label)
-        .and_then(|cap| cap[1].parse().ok())
-        .or_else(|| {
-            let trimmed = label.trim();
-            if trimmed.len() <= 5 && trimmed.chars().all(|c| c.is_ascii_digit()) {
-                trimmed.parse().ok()
-            } else {
-                None
-            }
-        })
 }
 
 fn clean_anime_title(input: &str) -> String {
@@ -713,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_episode_list_and_orders_newest_first() {
+    fn parses_episode_list_in_numeric_order() {
         let html = r#"
           <div class="aku-eplist">
             <a href="https://ww2.animeku.lol/play/sousou-no-frieren-episode-1-a/">Eps 1</a>
@@ -729,8 +717,10 @@ mod tests {
 
         let (episodes, _) = parse_detail(html, &movie);
         assert_eq!(episodes.len(), 3);
-        assert_eq!(episodes[0].title, "Episode 10");
-        assert_eq!(episodes[0].number, Some(10));
+        assert_eq!(episodes[0].title, "Episode 1");
+        assert_eq!(episodes[0].number, Some(1));
+        assert_eq!(episodes[1].number, Some(2));
+        assert_eq!(episodes[2].number, Some(10));
         assert!(episodes[0].is_series);
     }
 

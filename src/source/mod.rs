@@ -5,6 +5,7 @@ use crate::models::{Episode, Meta, Movie, SearchMode, Stream};
 pub mod animeku;
 pub mod embed;
 pub mod lk21;
+pub mod multi;
 pub mod otakudesu;
 pub mod samehadaku;
 pub mod tokusatsu;

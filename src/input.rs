@@ -34,7 +34,7 @@ fn theme() -> ColorfulTheme {
 
 pub fn main_menu() -> anyhow::Result<MenuAction> {
     let items = vec![
-        "Cari anime",
+        "Cari anime (multi sumber)",
         "Lanjutkan tontonan",
         "Anime ongoing",
         "Anime selesai",

@@ -10,7 +10,7 @@ use crate::{
     models::{Episode, Listing, Meta, Movie, SearchMode, Stream},
     regex,
     source::{embed, Source},
-    util::{clean_text, html_to_text, unescape_js_url},
+    util::{clean_text, episode_number, html_to_text, normalize_episode_order, unescape_js_url},
 };
 
 const DEFAULT_BASE: &str = "https://www.tokusatsuindo.com";
@@ -239,6 +239,7 @@ impl Source for Tokusatsuindo {
                             url: Some(url),
                             referer: Some(episode.id.clone()),
                             mirror: None,
+                            ..Default::default()
                         });
                     }
                 }
@@ -250,6 +251,7 @@ impl Source for Tokusatsuindo {
                             url: Some(url.clone()),
                             referer: Some(episode.id.clone()),
                             mirror: None,
+                            ..Default::default()
                         });
                     }
                 }
@@ -264,6 +266,7 @@ impl Source for Tokusatsuindo {
                             url: Some(url),
                             referer: Some(episode.id.clone()),
                             mirror: None,
+                            ..Default::default()
                         });
                     }
                 } else if seen.insert(embed_url.clone()) {
@@ -272,6 +275,7 @@ impl Source for Tokusatsuindo {
                         url: Some(embed_url),
                         referer: Some(episode.id.clone()),
                         mirror: None,
+                        ..Default::default()
                     });
                 }
             }
@@ -286,6 +290,7 @@ impl Source for Tokusatsuindo {
                         url: Some(url),
                         referer: Some(episode.id.clone()),
                         mirror: None,
+                        ..Default::default()
                     });
                 }
             }
@@ -353,6 +358,7 @@ fn parse_category(html: &str, label: &str, base: &str) -> Vec<Movie> {
                 title,
                 info: Some(label.to_string()),
                 poster_url: None,
+                ..Default::default()
             });
         }
 
@@ -386,6 +392,7 @@ fn parse_category(html: &str, label: &str, base: &str) -> Vec<Movie> {
             title: prettify_series_title(slug, label),
             info: Some(label.to_string()),
             poster_url,
+            ..Default::default()
         });
     }
 
@@ -504,7 +511,7 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
                     continue;
                 }
 
-                let number = parse_episode_number(&label);
+                let number = episode_number(&label).or_else(|| episode_number(&href));
                 episodes.push(Episode {
                     id,
                     title: number
@@ -512,17 +519,13 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
                         .unwrap_or_else(|| clean_toku_title(&label)),
                     number,
                     is_series: true,
+                    ..Default::default()
                 });
             }
         }
     }
 
-    episodes.sort_by(|a, b| match (a.number, b.number) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.title.cmp(&b.title),
-    });
+    normalize_episode_order(&mut episodes);
 
     let series = !force_single && !episodes.is_empty();
     for episode in &mut episodes {
@@ -535,6 +538,7 @@ fn parse_detail(html: &str, movie: &Movie) -> (Vec<Episode>, Meta) {
             title: title.clone(),
             number: Some(1),
             is_series: false,
+            ..Default::default()
         });
     }
 
@@ -805,12 +809,6 @@ fn title_case_words(input: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn parse_episode_number(label: &str) -> Option<u32> {
-    regex!(r#"(?i)(?:episode|eps?)\s*(\d+)"#)
-        .captures(label)
-        .and_then(|cap| cap[1].parse().ok())
 }
 
 fn host_label(url: &str) -> String {

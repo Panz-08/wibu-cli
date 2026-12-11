@@ -9,8 +9,9 @@ Video diputar langsung di MPV tanpa perlu buka browser.
 
 Sumber yang dipakai:
 
-- **AnimeKu** untuk anime, dengan **Otakudesu** dan **Samehadaku** sebagai
-  cadangan otomatis.
+- **AnimeKu**, **Otakudesu**, dan **Samehadaku** untuk anime. Pencarian anime
+  memakai ketiganya sekaligus supaya judul yang tidak ada di satu sumber masih
+  bisa ditemukan di sumber lain.
 - **LK21** untuk film Jepang dan series/drama Jepang.
 - **Tokusatsuindo** untuk Ultraman, Kamen Rider, Super Sentai, dan movie/special.
 
@@ -20,19 +21,22 @@ sekalian saya rapikan dan taruh di sini. Kalau ada yang ikut pakai, silakan.
 
 ## Fitur
 
-- Cari anime atau jelajahi kategori ongoing, selesai, dan film.
+- Cari anime sekaligus di AnimeKu, Otakudesu, dan Samehadaku. Hasil dari
+  sumber lain tetap bisa diputar lewat MPV dengan sumber asalnya.
+- Jelajahi kategori ongoing, selesai, dan film lewat katalog AnimeKu, lengkap
+  dengan halaman berikutnya.
 - Cari film Jepang dan series/drama Jepang, atau jelajahi katalognya.
 - Cari Ultraman, Kamen Rider, Super Sentai, dan movie/special.
-- Pilih episode lewat nomor (mis. `1`, `12`, `eps 5`) atau daftar. Anime
-  diurutkan dari episode terbaru; series Jepang dan tokusatsu diurutkan dari
-  episode 1.
+- Pilih episode lewat nomor (mis. `1`, `12`, `eps 5`) atau daftar. Semua
+  daftar episode diurutkan dari episode paling awal, termasuk saat pindah ke
+  sumber lain, supaya tidak ada nomor yang melompat.
 - Katalog "Film anime" menyaring series yang salah diberi label film oleh
   sumber.
 - **Lanjutkan tontonan**: episode terakhir yang berhasil diputar tersimpan
   otomatis, lengkap dengan sumber dan waktunya. Bisa dilanjutkan tanpa mencari
   ulang. Riwayat bisa dihapus dari menu yang sama.
 - Resolve player langsung ke HLS, MP4, atau Google Drive, lalu buka MPV.
-- Fallback otomatis ke Otakudesu lalu Samehadaku kalau AnimeKu bermasalah.
+- Pencarian multi sumber tetap jalan walau salah satu sumber sedang down.
 - Server episode dicoba berurutan: kalau resolve atau MPV gagal, server
   berikutnya dipakai tanpa perlu mengulang dari awal.
 - Tautan Google Drive dan `googlevideo` dicek dulu supaya file yang kena kuota
@@ -132,9 +136,10 @@ Di menu interaktif ada tiga entri baru:
 Beberapa opsi yang berguna:
 
 ```bash
-wibu-cli --source animeku    # paksa AnimeKu (default)
+wibu-cli --source multi      # cari di AnimeKu, Otakudesu, dan Samehadaku (default)
+wibu-cli --source animeku    # paksa AnimeKu saja
 wibu-cli --source otakudesu  # paksa Otakudesu
-wibu-cli --source samehadaku # paksa Samehadaku (cadangan ketiga)
+wibu-cli --source samehadaku # paksa Samehadaku
 wibu-cli --source jepang     # paksa LK21 untuk film/series Jepang
 wibu-cli --source tokusatsu  # paksa Tokusatsuindo
 wibu-cli --probe frieren 0   # tes cari + episode + resolve
@@ -158,14 +163,15 @@ Output asli dipotong, tapi urutannya seperti ini:
 
 ```text
 $ wibu-cli --probe frieren 0
-[1/5] sumber: AnimeKu
+[1/5] sumber: Multi sumber
 [2/5] mencari 'frieren' ...
-  - Sousou no Frieren
-[3/5] memuat episode 'Sousou no Frieren' ...
+  - Sousou No Frieren  [AnimeKu · Eps 28 • ★ 9.26]
+  - Sousou no Frieren Season 2 Subtitle Indonesia  [Otakudesu · Ongoing • ★ 8.99]
+[3/5] memuat episode 'Sousou No Frieren' ...
   28 episode, 8 info, 2 link download
-  - Episode 28
-  - Episode 27
-[4/5] memuat server 'Episode 28' ...
+  - Episode 1
+  - Episode 2
+[4/5] memuat server 'Episode 1' ...
   - Server 1
   - Server 2
 [5/5] resolve 'Server 1' ...
@@ -177,22 +183,26 @@ keluar dengan status 1.
 
 ## AnimeKu, Otakudesu, dan Samehadaku
 
-| | AnimeKu (utama) | Otakudesu (cadangan 1) | Samehadaku (cadangan 2) |
+| | AnimeKu | Otakudesu | Samehadaku |
 | --- | --- | --- | --- |
-| Kapan dipakai | default, atau `--source animeku` | otomatis saat AnimeKu gagal, atau `--source otakudesu` | otomatis saat keduanya gagal, atau `--source samehadaku` |
+| Kapan dipakai | default multi sumber, atau `--source animeku` | default multi sumber, atau `--source otakudesu` | default multi sumber, atau `--source samehadaku` |
 | Katalog | ongoing, selesai, film, dan halaman berikutnya | pencarian dan daftar episode | pencarian dan daftar episode |
 | Pagination | didukung | tidak, hanya hasil pencarian | tidak, hanya hasil pencarian |
 | Resolver | `putarin.biz` / `puterin.biz` lewat `window.__PX` | iframe player, resolve langsung | Blogger `video.g`, di-resolve ke MP4 `googlevideo` |
 | Poster | tampil kalau terminal ≥ 62 kolom | tampil kalau sumber menyediakan | tampil kalau sumber menyediakan |
 | Link download | kalau tersedia | kalau tersedia | belum diambil |
 
-Fallback otomatis **hanya** terjadi kalau sumber tidak dipaksa. Kalau kamu
-menjalankan `--source animeku`, kegagalan AnimeKu akan ditampilkan apa adanya
-tanpa berpindah ke sumber lain.
+Pencarian `--source multi` mencoba ketiga sumber bersamaan. Kalau salah satu
+sumber mati, hasil dari sumber lain tetap dipakai. Untuk jelajah katalog
+(ongoing, selesai, film), halaman katalog tetap memakai AnimeKu karena hanya
+sumber itu yang punya pagination. Kalau kamu memaksa satu sumber dengan
+`--source animeku`, `--source otakudesu`, atau `--source samehadaku`, kegagalan
+sumber itu ditampilkan apa adanya tanpa berpindah otomatis.
 
 Contoh membandingkan ketiga sumber:
 
 ```bash
+wibu-cli --probe "sousou no frieren" --source multi
 wibu-cli --probe "sousou no frieren" --source animeku
 wibu-cli --probe "sousou no frieren" --source otakudesu
 wibu-cli --probe "sousou no frieren" --source samehadaku
@@ -302,8 +312,8 @@ pakai `--probe` atau `--resolve` yang tidak butuh TTY.
 
 Ketiga sumber gagal dihubungi. Biasanya ini masalah jaringan atau domain
 sumber berubah. Cek koneksi, lalu coba `WIBU_ANIMEKU_BASE=https://ww2.animeku.lol`.
-Kalau hanya AnimeKu yang bermasalah, fallback Otakudesu dan Samehadaku akan
-dipakai otomatis (tanpa `--source`).
+Kalau hanya AnimeKu yang bermasalah, dua sumber lain tetap dipakai otomatis
+oleh `--source multi` (default).
 
 **`Tidak ada server streaming untuk episode ini.`**
 
@@ -362,11 +372,13 @@ Proyek ini masih tahap awal dan masih saya kembangkan sambil dipakai. Tapi
 bukan cuma rancangan: binary-nya sudah jalan, instalasi dari GitHub sudah
 dicoba, dan alur cari judul sampai putar di MPV sudah dites langsung.
 
-Versi 1.4.1 memperbaiki pemilihan episode yang bisa tertukar: nomor episode
-sekarang dibaca persis, jadi mengetik `1` tidak lagi memilih episode 10 atau
-19. Katalog "Film anime" juga menyaring series yang salah diberi label film,
-termasuk series yang hanya menampilkan satu episode di halaman detail.
-Pengujian live terakhir dilakukan pada 8 Desember 2026. Sumber film dan
+Versi 1.5.0 menambahkan pencarian multi sumber (AnimeKu, Otakudesu, dan
+Samehadaku sekaligus) dan merapikan urutan episode. Semua daftar episode kini
+diurutkan dari episode 1, nomor dibaca dari judul maupun URL, dan hasil dari
+sumber lain tetap diputar lewat MPV sesuai sumber asalnya. Versi 1.4.1
+sebelumnya memperbaiki pemilihan episode yang bisa tertukar: nomor episode
+dibaca persis, jadi mengetik `1` tidak lagi memilih episode 10 atau 19.
+Pengujian live terakhir dilakukan pada 11 Desember 2026. Sumber film dan
 tokusatsu bisa mengubah struktur halaman, mengganti domain, atau memasang
 proteksi tambahan kapan saja. Kalau itu terjadi, parser dan resolver mungkin
 perlu disesuaikan.

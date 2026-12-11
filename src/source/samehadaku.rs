@@ -9,7 +9,7 @@ use crate::{
     models::{Episode, Meta, Movie, SearchMode, Stream},
     regex,
     source::{embed, Source},
-    util::unescape_js_url,
+    util::{normalize_episode_order, unescape_js_url},
 };
 
 const DEFAULT_BASE: &str = "https://samehadaku.today";
@@ -149,6 +149,7 @@ impl Source for Samehadaku {
                 title: title.trim().to_string(),
                 info: Some(info),
                 poster_url: item["poster"].as_str().map(ToOwned::to_owned),
+                ..Default::default()
             });
         }
 
@@ -165,7 +166,7 @@ impl Source for Samehadaku {
                 .map(|cap| unescape_js_url(&cap[1]));
 
         let mut episodes = parse_watch_links(&html, &self.base);
-        episodes.sort_by_key(|episode: &Episode| episode.number.unwrap_or(u32::MAX));
+        normalize_episode_order(&mut episodes);
 
         if episodes.is_empty() {
             // Sebagian judul bertipe film tidak punya daftar episode. Halaman
@@ -176,6 +177,7 @@ impl Source for Samehadaku {
                     title: movie.title.clone(),
                     number: None,
                     is_series: false,
+                    ..Default::default()
                 });
             }
         }
@@ -208,6 +210,7 @@ impl Source for Samehadaku {
                     url: Some(url),
                     referer: Some(episode.id.clone()),
                     mirror: None,
+                    ..Default::default()
                 });
             }
         }
@@ -248,6 +251,7 @@ fn parse_watch_links(html: &str, base: &str) -> Vec<Episode> {
             title: format!("Episode {number}"),
             number: Some(number),
             is_series: true,
+            ..Default::default()
         });
     }
 
